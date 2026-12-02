@@ -20,6 +20,10 @@ import runtime_pair
 from artifact_gate import artifact_set, equivalent
 from prepare_uv import attest
 
+PYTHON_RUNTIME = json.loads(
+    Path(__file__).with_name("python-runtime.json").read_bytes()
+)
+
 
 def save(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
@@ -49,21 +53,13 @@ def local_output(source):
 
 
 def prepare_local_python(args, env):
+    version = PYTHON_RUNTIME["stock_version"]
     require(
-        sys.platform == "win32" and sys.version_info[:3] == (3, 12, 10),
-        "automatic runtime setup requires portable Windows CPython 3.12.10",
+        sys.platform == "win32" and ".".join(map(str, sys.version_info[:3])) == version,
+        f"automatic runtime setup requires portable Windows CPython {version}",
     )
     base = Path(sys.base_prefix)
-    for name, sha in (
-        (
-            "python.exe",
-            "7f1ebbbb04164caf8f8073aafa7f82321fb44695e10fe6a9ebaf2138b63892c4",
-        ),
-        (
-            "python312.dll",
-            "84df280a69e539107d2537b36ef1ff6e67713634a5c374c96a600da86939e98f",
-        ),
-    ):
+    for name, sha in PYTHON_RUNTIME["windows_arm64_components"].items():
         require(digest(base / name) == sha, f"portable CPython {name} identity")
     distribution = args.output / "python"
     shutil.copytree(base, distribution, ignore=shutil.ignore_patterns("__pycache__"))
@@ -334,8 +330,8 @@ def worker(args):
     baseline_coverage = None
     if runtime:
         for arm, python, version in (
-            ("stock", args.python, "3.12.10"),
-            ("candidate", args.candidate_python, "3.13.15"),
+            ("stock", args.python, PYTHON_RUNTIME["stock_version"]),
+            ("candidate", args.candidate_python, PYTHON_RUNTIME["candidate_version"]),
         ):
             runtime_identities[arm] = runtime_pair.probe(
                 python, "identity", source, version, env, output
@@ -569,7 +565,10 @@ def worker(args):
         )
     if runtime:
         result["status"] = "pending-owned-lifecycle"
-        result["labels"] = {"stock": "stock 3.12.10", "candidate": "candidate 3.13.15"}
+        result["labels"] = {
+            arm: f"{arm} {PYTHON_RUNTIME[f'{arm}_version']}"
+            for arm in ("stock", "candidate")
+        }
         result["preparation"] = (
             "Common uv 0.13.6 and PDM 2.5.0; one excluded complete warmup/runtime; "
             "five AB/BA pairs; separate arm HOME/config/temp/version-tagged bytecode; "

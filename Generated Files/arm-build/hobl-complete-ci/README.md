@@ -3,8 +3,8 @@
 ## Local Windows checkout-volume defaults
 
 For a single-runtime local run, omit `--output` and `--python`. Launch with
-the official portable Windows ARM64 CPython 3.12.10 used by the stock
-bootstrap:
+the official portable Windows ARM64 CPython selected by
+[`python-runtime.json`](python-runtime.json), the same pin used by CI:
 
 ```powershell
 & $portablePython -I -B "$toolDirectory/run_payload.py" `

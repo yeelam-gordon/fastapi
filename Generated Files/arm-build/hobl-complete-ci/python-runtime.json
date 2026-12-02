@@ -1,0 +1,9 @@
+{
+  "stock_version": "3.12.10",
+  "candidate_version": "3.13.15",
+  "windows_arm64_zip_sha256": "20a5b1a707d899ffdfc5e3086d7372f7cc95eeea344d48ae256047cb7075cf63",
+  "windows_arm64_components": {
+    "python.exe": "7f1ebbbb04164caf8f8073aafa7f82321fb44695e10fe6a9ebaf2138b63892c4",
+    "python312.dll": "84df280a69e539107d2537b36ef1ff6e67713634a5c374c96a600da86939e98f"
+  }
+}
