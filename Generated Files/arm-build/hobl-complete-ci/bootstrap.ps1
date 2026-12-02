@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+$runtime = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'python-runtime.json') | ConvertFrom-Json -AsHashtable
 $root = Join-Path $env:GITHUB_WORKSPACE 'hobl-complete'
 New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
 if ($env:HOBL_MODE -eq 'hobl-paired-runtime') {
@@ -6,26 +7,24 @@ if ($env:HOBL_MODE -eq 'hobl-paired-runtime') {
     '{"status":"bootstrap-started"}' | Set-Content -Encoding utf8 (Join-Path $root 'bootstrap.json')
 }
 $python = $env:HOBL_MAC_PYTHON
-$receipt = @{ version = '3.12.10'; distribution = 'actions/setup-python arm64' }
+$receipt = @{ version = $runtime.stock_version; distribution = 'actions/setup-python arm64' }
 if ($env:RUNNER_OS -eq 'Windows') {
     $receipt.distribution = 'PSF official portable ARM64 ZIP'
-    $receipt.url = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-arm64.zip'
+    $receipt.url = "https://www.python.org/ftp/python/$($receipt.version)/python-$($receipt.version)-arm64.zip"
     $zip = Join-Path $root 'python.zip'
     Invoke-WebRequest $receipt.url -OutFile $zip
     $receipt.zip_sha256 = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($receipt.zip_sha256 -ne '20a5b1a707d899ffdfc5e3086d7372f7cc95eeea344d48ae256047cb7075cf63') {
+    if ($receipt.zip_sha256 -ne $runtime.windows_arm64_zip_sha256) {
         throw 'Official portable CPython ZIP hash mismatch'
     }
     $distribution = Join-Path $root 'python'
     Expand-Archive -LiteralPath $zip -DestinationPath $distribution
     $python = Join-Path $distribution 'python.exe'
-    foreach ($pair in @(
-        @($python, '7f1ebbbb04164caf8f8073aafa7f82321fb44695e10fe6a9ebaf2138b63892c4'),
-        @((Join-Path $distribution 'python312.dll'), '84df280a69e539107d2537b36ef1ff6e67713634a5c374c96a600da86939e98f')
-    )) {
-        $actual = (Get-FileHash $pair[0] -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actual -ne $pair[1]) { throw 'Official CPython component hash mismatch' }
-        $bytes = [IO.File]::ReadAllBytes($pair[0])
+    foreach ($component in $runtime.windows_arm64_components.GetEnumerator()) {
+        $path = Join-Path $distribution $component.Key
+        $actual = (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $component.Value) { throw 'Official CPython component hash mismatch' }
+        $bytes = [IO.File]::ReadAllBytes($path)
         $offset = [BitConverter]::ToInt32($bytes, 60)
         if ([BitConverter]::ToUInt16($bytes, $offset + 4) -ne 0xAA64) {
             throw 'Native ARM64 PE required before invocation'
@@ -48,7 +47,7 @@ $payloadPython = if ($env:RUNNER_OS -eq 'Windows') {
 if ($env:HOBL_MODE -eq 'hobl-paired-runtime') {
     $candidate = $env:HOBL_CANDIDATE_BASE
     if (-not $candidate -or -not [IO.Path]::IsPathRooted($candidate) -or -not (Test-Path -LiteralPath $candidate)) {
-        throw 'Absolute setup-python 3.13 candidate required'
+        throw 'Absolute setup-python candidate required'
     }
     if ($env:RUNNER_OS -eq 'Windows') {
         $bytes = [IO.File]::ReadAllBytes($candidate)
@@ -69,7 +68,7 @@ if ($env:HOBL_MODE -eq 'hobl-paired-runtime') {
         Join-Path $candidateVenv 'bin/python'
     }
     $receipt.candidate = @{
-        version = '3.13.15'; distribution = 'actions/setup-python arm64'
+        version = $runtime.candidate_version; distribution = 'actions/setup-python arm64'
         base = $candidate; executable = $candidatePython
         base_sha256 = (Get-FileHash $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
         qualification = 'Runner-only availability; actual ABI/version/GIL/JIT attestation precedes measurement'

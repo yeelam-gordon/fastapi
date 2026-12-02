@@ -1,5 +1,34 @@
 # Optional paired complete-HOBL cohort
 
+## Local Windows checkout-volume defaults
+
+For a single-runtime local run, omit `--output` and `--python`. Launch with
+the official portable Windows ARM64 CPython selected by
+[`python-runtime.json`](python-runtime.json), the same pin used by CI:
+
+```powershell
+& $portablePython -I -B "$toolDirectory/run_payload.py" `
+    --source $checkout --manifest $sourceManifest --loops 1
+```
+
+The launcher creates a new `.<checkout-name>-hobl` directory beside the
+resolved checkout, on the same volume and outside the package tree. It
+refuses to reuse an existing output or to place the default output across a
+mount boundary. It stages a private copy of the portable base Python and a
+new venv there, installs the pinned Windows workload dependencies, and
+places the pip/uv cache locations, temp, pytest fixtures, coverage shards
+and logs under that output. Optionally add `--runtime-wheels` to install the
+runtime dependencies from a local wheel directory and `--index` to select
+the package index used by the isolated build. The local run still builds via
+`python -m build`; setting the uv cache location does not switch the frontend
+to uv. Source-local build output stays with the checkout.
+
+Supply `--output` to choose another output location or `--python` to use an
+existing workload interpreter. Supplying both retains the previous explicit
+invocation, including its original coverage and fixture behavior, for CI and
+controlled cross-volume runs. Automatic setup is not used in paired-runtime
+or macOS modes. It does not redirect native Windows system I/O.
+
 ## Optional maintained-runtime cohort
 
 `hobl-paired-runtime` is a new, optional manual question: stock CPython

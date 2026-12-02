@@ -20,6 +20,10 @@ import runtime_pair
 from artifact_gate import artifact_set, equivalent
 from prepare_uv import attest
 
+PYTHON_RUNTIME = json.loads(
+    Path(__file__).with_name("python-runtime.json").read_bytes()
+)
+
 
 def save(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
@@ -36,6 +40,57 @@ def require(condition, message):
 
 def snapshot(source, manifest):
     return {name: digest(source / name) for name in manifest}
+
+
+def local_output(source):
+    # Keep generated files out of the source tree and the package's sdist.
+    output = source.parent / f".{source.name}-hobl"
+    require(
+        source != source.parent and source.stat().st_dev == output.parent.stat().st_dev,
+        "checkout is a volume root; use a checkout subdirectory or explicit --output",
+    )
+    return output
+
+
+def prepare_local_python(args, env):
+    version = PYTHON_RUNTIME["stock_version"]
+    require(
+        sys.platform == "win32" and ".".join(map(str, sys.version_info[:3])) == version,
+        f"automatic runtime setup requires portable Windows CPython {version}",
+    )
+    base = Path(sys.base_prefix)
+    for name, sha in PYTHON_RUNTIME["windows_arm64_components"].items():
+        require(digest(base / name) == sha, f"portable CPython {name} identity")
+    distribution = args.output / "python"
+    shutil.copytree(base, distribution, ignore=shutil.ignore_patterns("__pycache__"))
+    venv = args.output / "venv"
+    subprocess.run(
+        [str(distribution / "python.exe"), "-I", "-B", "-m", "venv", str(venv)],
+        env=env,
+        check=True,
+    )
+    python = venv / "Scripts" / "python.exe"
+    pins = Path(__file__).with_name("runtime-constraints.txt").read_text().splitlines()
+    pins = [pin for pin in pins if not pin.startswith(("uvloop==", "uv=="))]
+    pip = [str(python), "-I", "-B", "-m", "pip", "--isolated", "install"]
+    if args.runtime_wheels is not None:
+        pip += ["--no-index", "--find-links", str(args.runtime_wheels)]
+    else:
+        pip += ["--index-url", args.index]
+    pip += ["--cache-dir", env["PIP_CACHE_DIR"], "--disable-pip-version-check"]
+    subprocess.run([*pip, "--no-deps", *pins], env=env, check=True)
+    # The typing stub wheel and ujson overlap; the runtime wheel owns the file.
+    subprocess.run(
+        [
+            *pip,
+            "--no-deps",
+            "--force-reinstall",
+            next(p for p in pins if p.startswith("ujson==")),
+        ],
+        env=env,
+        check=True,
+    )
+    return python
 
 
 def phase(command, source, env, folder, name):
@@ -118,6 +173,7 @@ def paired_summary(rows, arms=("stock", "uv")):
 
 def worker(args):
     source, output = args.source.resolve(), args.output.resolve()
+    checkout_defaults = getattr(args, "checkout_defaults", False)
     paired = getattr(args, "paired_uv", None) is not None
     runtime = getattr(args, "candidate_python", None) is not None
     require(not runtime or paired, "runtime pair requires common uv")
@@ -223,6 +279,14 @@ def worker(args):
             "TMPDIR": str(output / "temp"),
         }
     )
+    if checkout_defaults:
+        env.update(
+            PYTHONNOUSERSITE="1",
+            UV_CACHE_DIR=str(output / "cache" / "uv"),
+            UV_PYTHON_INSTALL_DIR=str(output / "python"),
+        )
+        if args.python is None:
+            args.python = prepare_local_python(args, env)
     env["PATH"] = str(args.python.parent) + os.pathsep + env["PATH"]
     if paired:
         env.pop("PIP_BUILD_CONSTRAINT", None)
@@ -266,8 +330,8 @@ def worker(args):
     baseline_coverage = None
     if runtime:
         for arm, python, version in (
-            ("stock", args.python, "3.12.10"),
-            ("candidate", args.candidate_python, "3.13.15"),
+            ("stock", args.python, PYTHON_RUNTIME["stock_version"]),
+            ("candidate", args.candidate_python, PYTHON_RUNTIME["candidate_version"]),
         ):
             runtime_identities[arm] = runtime_pair.probe(
                 python, "identity", source, version, env, output
@@ -297,6 +361,9 @@ def worker(args):
         folder = output / f"loop-{number}"
         folder.mkdir()
         iteration_env = env
+        if checkout_defaults:
+            iteration_env = env.copy()
+            iteration_env["COVERAGE_FILE"] = str(folder / ".coverage")
         if runtime:
             python = args.python if arm == "stock" else args.candidate_python
             iteration_env = env.copy()
@@ -361,6 +428,8 @@ def worker(args):
                 "tests",
             ]
         )
+        if checkout_defaults:
+            test_command += ["--basetemp", str(folder / "pytest-temp")]
         test = phase(test_command, source, iteration_env, folder, "test")
         text = (folder / "test.stdout").read_text(encoding="utf-8", errors="replace")
         text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
@@ -496,7 +565,10 @@ def worker(args):
         )
     if runtime:
         result["status"] = "pending-owned-lifecycle"
-        result["labels"] = {"stock": "stock 3.12.10", "candidate": "candidate 3.13.15"}
+        result["labels"] = {
+            arm: f"{arm} {PYTHON_RUNTIME[f'{arm}_version']}"
+            for arm in ("stock", "candidate")
+        }
         result["preparation"] = (
             "Common uv 0.13.6 and PDM 2.5.0; one excluded complete warmup/runtime; "
             "five AB/BA pairs; separate arm HOME/config/temp/version-tagged bytecode; "
@@ -508,9 +580,28 @@ def worker(args):
 
 def main(args):
     args.source = args.source.resolve()
+    if args.output is None or args.python is None:
+        args.checkout_defaults = True
+    checkout_defaults = getattr(args, "checkout_defaults", False)
+    if checkout_defaults:
+        require(
+            args.style == "windows"
+            and getattr(args, "paired_uv", None) is None
+            and getattr(args, "candidate_python", None) is None,
+            "checkout defaults are for the local Windows single-runtime workload",
+        )
+    if args.output is None:
+        args.output = local_output(args.source)
     if getattr(args, "candidate_python", None) is not None:
         require(args.python.is_absolute(), "stock Python must be absolute")
-    args.python = Path(os.path.abspath(args.python))
+    if args.python is not None:
+        args.python = Path(os.path.abspath(args.python))
+    runtime_wheels = getattr(args, "runtime_wheels", None)
+    if runtime_wheels is not None:
+        require(
+            args.python is None, "--runtime-wheels requires automatic runtime setup"
+        )
+        args.runtime_wheels = runtime_wheels.resolve(strict=True)
     args.output = args.output.resolve()
     args.manifest = args.manifest.resolve()
     if getattr(args, "candidate_python", None) is not None:
@@ -543,8 +634,6 @@ def main(args):
         "--worker",
         "--source",
         str(args.source),
-        "--python",
-        str(args.python),
         "--output",
         str(args.output),
         "--manifest",
@@ -558,6 +647,12 @@ def main(args):
         "--prep-qualification",
         args.prep_qualification,
     ]
+    if args.python is not None:
+        command.extend(["--python", str(args.python)])
+    if checkout_defaults:
+        command.append("--checkout-defaults")
+    if runtime_wheels is not None:
+        command.extend(["--runtime-wheels", str(args.runtime_wheels)])
     if getattr(args, "paired_uv", None) is not None:
         command.extend(["--paired-uv", str(args.paired_uv)])
     if getattr(args, "candidate_python", None) is not None:
@@ -610,10 +705,20 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--python", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--python", type=Path, help="override the workload interpreter")
+    parser.add_argument(
+        "--output", type=Path, help="override the checkout sibling output"
+    )
+    parser.add_argument(
+        "--runtime-wheels", type=Path, help="offline wheels for the private runtime"
+    )
+    parser.add_argument(
+        "--checkout-defaults", action="store_true", help=argparse.SUPPRESS
+    )
     parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--guardian", type=Path)
+    parser.add_argument(
+        "--guardian", type=Path, default=Path(__file__).with_name("owned_process.py")
+    )
     parser.add_argument("--paired-uv", type=Path)
     parser.add_argument("--candidate-python", type=Path)
     parser.add_argument("--loops", type=int, default=5, choices=range(1, 6))
