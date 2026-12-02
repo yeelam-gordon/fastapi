@@ -373,6 +373,44 @@ class PayloadTests(unittest.TestCase):
             self.exercise_paired(snapshot_effect=[canonical, canonical, canonical, {}])
         self.assertFalse((self.output / "result.json").exists())
 
+    def test_default_output_is_a_checkout_sibling(self):
+        self.assertEqual(
+            payload.local_output(self.source), self.source.parent / ".source-hobl"
+        )
+
+    def test_checkout_defaults_scope_cache_temp_and_test_outputs(self):
+        self.args.checkout_defaults = True
+        summary = "================ 2513 passed, 130 skipped in 90s ================\n"
+        subprocess_calls = []
+
+        def phase(command, source, env, folder, name):
+            subprocess_calls.append((command, env.copy(), folder))
+            if name == "test":
+                (folder / "test.stdout").write_text(summary)
+            return {"exitcode": 0, "seconds": 1, "hobl_rounded_seconds": 1}
+
+        with (
+            patch.object(payload.subprocess, "run", return_value=self.identity),
+            patch.object(payload, "phase", side_effect=phase),
+        ):
+            payload.worker(self.args)
+        build, test = subprocess_calls
+        for _, env, _ in (build, test):
+            self.assertEqual(env["UV_CACHE_DIR"], str(self.output / "cache" / "uv"))
+            self.assertEqual(env["UV_PYTHON_INSTALL_DIR"], str(self.output / "python"))
+            for key in ("TEMP", "TMP", "TMPDIR"):
+                self.assertEqual(env[key], str(self.output / "temp"))
+        test_command, test_env, folder = test
+        self.assertEqual(test_command[-2:], ["--basetemp", str(folder / "pytest-temp")])
+        self.assertEqual(test_env["COVERAGE_FILE"], str(folder / ".coverage"))
+
+    def test_cross_volume_overrides_do_not_opt_into_checkout_defaults(self):
+        self.args.worker = True
+        with patch.object(payload, "worker") as worker:
+            payload.main(self.args)
+        self.assertFalse(getattr(worker.call_args.args[0], "checkout_defaults", False))
+        self.assertEqual(self.args.output, self.output.resolve())
+
     def test_paired_survivors_reject_success_and_guardian_timeout_is_bounded(self):
         self.args.worker = False
         self.args.output = self.output / "owned"
